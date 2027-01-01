@@ -590,7 +590,8 @@ class PokerApp:
                 text="Hide cards" if self._private_cards_visible else "Show cards",
             )
             canvas.create_window(
-                cx, base_y + card_height + 22, window=self.private_cards_button,
+                left - card_gap / 2 - 12 - 112 / 2, base_y + card_height / 2,
+                window=self.private_cards_button,
                 width=112, height=32,
             )
         elif self.state.get("phase") == "lobby":
