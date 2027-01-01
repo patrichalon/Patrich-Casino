@@ -1,0 +1,96 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. v1.0.0 (leave empty to only build)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller==6.22.3
+
+      # --onefile bundles Python, Tkinter and the app into a single exe.
+      # --windowed hides the console window.
+      - name: Build exe
+        run: python -m PyInstaller --onefile --windowed --noupx --name PatrichCasino main.py
+
+      # Run a copy of the exe from an empty folder, with no Python on PATH, and
+      # fail if it loads anything that is not its own or part of Windows.
+      - name: Check that the exe runs on its own
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\standalone"
+          Copy-Item dist\PatrichCasino.exe $dir
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:PYTHON*, Env:TCL*, Env:TK* -ErrorAction SilentlyContinue
+
+          $app = Start-Process -FilePath "$dir\PatrichCasino.exe" -WorkingDirectory $dir -PassThru
+          $window = $null
+          foreach ($i in 1..30) {
+            Start-Sleep -Seconds 1
+            $window = Get-Process PatrichCasino -ErrorAction SilentlyContinue |
+              Where-Object MainWindowTitle -eq "Patrich Casino"
+            if ($window) { break }
+          }
+          $modules = @($window.Modules.FileName)
+          taskkill /F /T /PID $app.Id
+          if (-not $window) { throw "PatrichCasino.exe did not open its window" }
+
+          $outside = $modules | Where-Object {
+            $bundled = $_ -like "*\_MEI*\*" -or $_ -like "$dir\*"
+            $windows = $_ -like "$env:SystemRoot\*" -or $_ -like "$env:ProgramData\Microsoft\*"
+            # Python, Tcl/Tk and the C++ runtime must come from inside the exe.
+            $runtime = (Split-Path $_ -Leaf) -match "^(python|tcl|tk|vcruntime\d|msvcp\d)"
+            -not $bundled -and ($runtime -or -not $windows)
+          }
+          $modules | Sort-Object
+          if ($outside) { throw "Loaded from outside the exe: $($outside -join ', ')" }
+          exit 0
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PatrichCasino-windows
+          path: dist/PatrichCasino.exe
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: PatrichCasino-windows
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" PatrichCasino.exe --clobber
+          else
+            gh release create "$TAG" PatrichCasino.exe --target "$GITHUB_SHA" --title "Patrich Casino $TAG" --generate-notes
+          fi
